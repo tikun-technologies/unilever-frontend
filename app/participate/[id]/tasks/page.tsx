@@ -1436,6 +1436,17 @@ export default function TasksPage() {
                           )}
                         </div>
 
+                        {scaleLabels.middle && (
+                          <div className="flex items-center gap-[9px]">
+                            <div className="h-6 w-6 rounded-full border-2 border-gray-300 flex items-center justify-center text-xs font-semibold text-gray-700 flex-shrink-0">
+                              3
+                            </div>
+                            <div className="text-xs font-medium text-gray-700 leading-tight">
+                              {scaleLabels.middle}
+                            </div>
+                          </div>
+                        )}
+
                         <div className="flex items-center gap-[9px]">
                           <div className="h-6 w-6 rounded-full border-2 border-gray-300 flex items-center justify-center text-xs font-semibold text-gray-700 flex-shrink-0">
                             5
@@ -1803,7 +1814,7 @@ export default function TasksPage() {
 
                       {/* Scale labels - fixed section - hidden for special creators */}
                       {!isSpecialCreator && (
-                        <div className="flex flex-col items-center justify-center gap-1 px-2 flex-shrink-0 mt-1">
+                        <div className="mx-auto flex w-fit max-w-full flex-col items-start justify-center gap-1 px-2 flex-shrink-0 mt-1">
                           <div className="flex items-center gap-2 flex-shrink-0">
                             <div className="h-7 w-7 rounded-full border-2 border-gray-300 flex items-center justify-center text-xs font-semibold text-gray-700 flex-shrink-0">
                               1
