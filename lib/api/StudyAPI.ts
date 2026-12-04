@@ -1545,7 +1545,7 @@ export async function regenerateTasksForStudy(studyId: string): Promise<any> {
 // Background job status types
 export interface JobStatus {
   job_id?: string
-  status: 'pending' | 'processing' | 'completed' | 'failed' | 'started'
+  status: 'pending' | 'processing' | 'completed' | 'failed' | 'started' | 'cancelled'
   progress?: number
   message?: string
   error?: string
