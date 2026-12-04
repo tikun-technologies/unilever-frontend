@@ -10,6 +10,7 @@ import {
   isTaskResultNotReady,
   presentTaskGenerationStatus,
   resolveTaskGenerationUpdate,
+  TASK_GENERATION_CANCELLED_MESSAGE,
 } from "@/lib/utils/taskGenerationProgress"
 import { API_BASE_URL } from "./LoginApi"
 import {
@@ -1684,6 +1685,11 @@ export async function pollJobStatus(
         return status
       }
 
+      if (action.kind === 'cancelled') {
+        console.log('Job cancelled:', jobId)
+        throw new Error(TASK_GENERATION_CANCELLED_MESSAGE)
+      }
+
       if (action.kind === 'failed') {
         console.error('❌ Job failed:', action.error)
         const failure = new Error(action.error)
@@ -1851,6 +1857,9 @@ export function subscribeTaskGenerationStatus(
       if (finalStatus.status === 'completed') {
         jobCompleted = true
         onComplete()
+      } else if (finalStatus.status === 'cancelled') {
+        jobCompleted = true
+        onError(TASK_GENERATION_CANCELLED_MESSAGE)
       } else if (finalStatus.status === 'failed') {
         jobCompleted = true
         onError(finalStatus.error || 'Job failed')
@@ -1951,6 +1960,11 @@ export function subscribeTaskGenerationStatus(
               message: message.message || 'Task generation completed'
             })
             onComplete()
+            cleanup()
+          } else if (message.type === 'cancelled') {
+            console.log('[WS] Job cancelled:', jobId)
+            jobCompleted = true
+            onError(TASK_GENERATION_CANCELLED_MESSAGE)
             cleanup()
           } else if (message.type === 'failed') {
             console.log('[WS] Job failed:', jobId, message.error)
@@ -2087,6 +2101,13 @@ export async function generateTasksWithPolling(
         })
       }
 
+      onProgress?.({
+        job_id: effectiveJobId,
+        status: 'processing',
+        progress: 0,
+        message: 'Task generation started',
+      })
+
       return new Promise((resolve, reject) => {
         let settled = false
         let fetchingResult = false
@@ -2109,6 +2130,15 @@ export async function generateTasksWithPolling(
 
         const reportUpdate = (update: { status?: string; progress?: number; message?: string; error?: string }) => {
           const action = resolveTaskGenerationUpdate(update)
+          if (action.kind === 'cancelled') {
+            if (settled) return
+            settled = true
+            fetchingResult = false
+            stopResultRetry()
+            unsubscribeProgress?.()
+            reject(new Error(TASK_GENERATION_CANCELLED_MESSAGE))
+            return
+          }
           if (action.kind === 'failed') {
             failJob(action.error)
             return
@@ -2153,6 +2183,15 @@ export async function generateTasksWithPolling(
               resultRetry = window.setTimeout(() => { void completeJob() }, 5000)
               return
             }
+            const notReadyMessage = String((e as { message?: string }).message || "")
+            if (/current status:\s*cancelled/i.test(notReadyMessage)) {
+              if (settled) return
+              settled = true
+              stopResultRetry()
+              unsubscribeProgress?.()
+              reject(new Error(TASK_GENERATION_CANCELLED_MESSAGE))
+              return
+            }
             const err = e as { message?: string }
             failJob(err?.message || 'Task generation failed.')
           }
@@ -2172,6 +2211,15 @@ export async function generateTasksWithPolling(
               void completeJob()
             },
             onError: (error) => {
+              if (error === TASK_GENERATION_CANCELLED_MESSAGE) {
+                if (settled) return
+                settled = true
+                fetchingResult = false
+                stopResultRetry()
+                unsubscribeProgress?.()
+                reject(new Error(TASK_GENERATION_CANCELLED_MESSAGE))
+                return
+              }
               failJob(error)
             },
           })

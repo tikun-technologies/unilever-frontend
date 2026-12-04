@@ -32,6 +32,17 @@ describe("task generation progress", () => {
     expect(resolveTaskGenerationUpdate({ status: "processing", progress: 100 }).kind).toBe("saving")
   })
 
+  it("treats cancellation as its own stop and does not fetch the result", () => {
+    const action = resolveTaskGenerationUpdate({
+      status: "cancelled",
+      progress: 40,
+      message: "Job cancelled by user",
+    })
+    expect(action).toEqual({ kind: "cancelled", message: "Task generation cancelled" })
+    expect(shouldFetchTaskResult("cancelled")).toBe(false)
+    expect(presentTaskGenerationStatus({ status: "cancelled", progress: 40 }).error).toBeNull()
+  })
+
   it("surfaces the failure reason and does not fetch the result", () => {
     const action = resolveTaskGenerationUpdate({
       status: "failed",
@@ -57,5 +68,9 @@ describe("task generation progress", () => {
     })).toBe(true)
     expect(isTaskResultNotReady({ status: 404, message: "Job not found" })).toBe(false)
     expect(isTaskResultNotReady({ status: 500, message: "Job is not completed yet" })).toBe(false)
+    expect(isTaskResultNotReady({
+      status: 400,
+      message: "Job is not completed yet. Current status: cancelled",
+    })).toBe(false)
   })
 })

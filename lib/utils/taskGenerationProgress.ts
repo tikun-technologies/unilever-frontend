@@ -1,6 +1,7 @@
 /** What the task-generation screen should do with one job update. */
 
 export const SAVING_TASKS_MESSAGE = "Saving generated tasks..."
+export const TASK_GENERATION_CANCELLED_MESSAGE = "Task generation cancelled"
 
 const ACTIVE_STATUSES = new Set(["pending", "started", "processing"])
 
@@ -15,6 +16,7 @@ export type TaskGenerationAction =
   | { kind: "continue"; message: string | null }
   | { kind: "saving"; message: typeof SAVING_TASKS_MESSAGE }
   | { kind: "fetch-result" }
+  | { kind: "cancelled"; message: typeof TASK_GENERATION_CANCELLED_MESSAGE }
   | { kind: "failed"; error: string }
 
 /**
@@ -25,9 +27,13 @@ export function resolveTaskGenerationUpdate(input: TaskGenerationUpdate): TaskGe
   const status = String(input.status || "").toLowerCase()
   const progress = typeof input.progress === "number" ? input.progress : 0
 
-  if (status === "failed" || status === "cancelled") {
+  if (status === "cancelled") {
+    return { kind: "cancelled", message: TASK_GENERATION_CANCELLED_MESSAGE }
+  }
+
+  if (status === "failed") {
     const error = String(input.error || input.message || "").trim()
-    return { kind: "failed", error: error || (status === "cancelled" ? "Job cancelled" : "Job failed") }
+    return { kind: "failed", error: error || "Job failed" }
   }
 
   if (status === "completed") {
@@ -58,6 +64,9 @@ export function presentTaskGenerationStatus<T extends TaskGenerationUpdate>(stat
   if (action.kind === "failed") {
     return { ...status, message: action.error, error: action.error }
   }
+  if (action.kind === "cancelled") {
+    return { ...status, status: "cancelled", message: action.message, error: null }
+  }
   return status
 }
 
@@ -67,5 +76,6 @@ export function isTaskResultNotReady(error: unknown): boolean {
   const status = (error as { status?: number }).status
   const message = String((error as { message?: string }).message || "")
   if (status !== 400) return false
+  if (/current status:\s*(cancelled|failed)/i.test(message)) return false
   return /not completed|current status:\s*(processing|pending|started)|still processing/i.test(message)
 }

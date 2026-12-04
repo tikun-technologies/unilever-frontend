@@ -5,13 +5,14 @@ import { useEffect, useState, useRef, useMemo, useCallback } from "react"
 import { Mail } from "lucide-react"
 import { VideoTaskPreview } from "@/components/create-study/VideoTaskPreview"
 import { Button } from "@/components/ui/button"
-import { buildTaskGenerationPayloadFromLocalStorage, downloadTaskMatrixCsv, generateTasksWithPolling, JobStatus, getTaskGenerationResult, getTaskGenerationStatus, validateDesignConstraints, subscribeTaskGenerationStatus } from "@/lib/api/StudyAPI"
+import { buildTaskGenerationPayloadFromLocalStorage, cancelTaskGeneration, downloadTaskMatrixCsv, generateTasksWithPolling, JobStatus, getTaskGenerationResult, getTaskGenerationStatus, validateDesignConstraints, subscribeTaskGenerationStatus } from "@/lib/api/StudyAPI"
 import {
   isTaskGenerationSaving,
   isTaskResultNotReady,
   presentTaskGenerationStatus,
   resolveTaskGenerationUpdate,
   SAVING_TASKS_MESSAGE,
+  TASK_GENERATION_CANCELLED_MESSAGE,
 } from "@/lib/utils/taskGenerationProgress"
 import { useJobNotifications } from "@/lib/jobs/JobNotificationContext"
 import {
@@ -89,6 +90,9 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
   const appliedTaskResultJobRef = useRef<string | null>(null)
   const visibilityStatusCheckRef = useRef<boolean>(false)
   const [isGenerating, setIsGenerating] = useState(false)
+  const [cancellingGeneration, setCancellingGeneration] = useState(false)
+  const [generationNotice, setGenerationNotice] = useState<string | null>(null)
+  const activeGenerationJobRef = useRef<string | null>(null)
   const [matrix, setMatrix] = useState<any | null>(null)
   const [isStatsOpen, setIsStatsOpen] = useState(false)
   const [isDownloadingAssets, setIsDownloadingAssets] = useState(false)
@@ -181,6 +185,10 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
         const statusStr = typeof s === 'string' ? s : s?.status
         const isActive = statusStr === 'processing' || statusStr === 'pending' || statusStr === 'started'
         const isFailed = statusStr === 'failed'
+        if (statusStr === 'cancelled') {
+          clearJobState()
+          return null
+        }
         // A completed job still has to load its tasks. Keep the id so the
         // result endpoint can be called after a refresh.
         if (jobState.jobId && (isActive || statusStr === 'completed' || (!statusStr && !isFailed))) {
@@ -204,6 +212,10 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
       console.log('[Step7] Checking if job is completed:', jobId)
       const status = await getTaskGenerationStatus(jobId)
       const action = resolveTaskGenerationUpdate(status)
+      if (action.kind === 'cancelled') {
+        finishCancelledGeneration()
+        return true
+      }
       if (action.kind === 'failed') {
         handleTaskGenerationFailure(action.error)
         return true
@@ -274,7 +286,47 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
     console.log('[Step7] Reset all job-related state variables')
   }
 
+  const finishCancelledGeneration = () => {
+    activeGenerationJobRef.current = null
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+    clearJobState()
+    setIsGenerating(false)
+    setIsPolling(false)
+    isResuming.current = false
+    setGenerationNotice("Task generation cancelled. Generate again to start from 0%.")
+  }
+
+  const handleCancelGeneration = async () => {
+    const jobId = jobStatus?.job_id || loadJobState()?.jobId
+    if (!jobId || cancellingGeneration) return
+    setCancellingGeneration(true)
+    activeGenerationJobRef.current = null
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+    try {
+      await cancelTaskGeneration(jobId)
+    } catch (error) {
+      console.warn('[Step7] Cancel request failed', error)
+    } finally {
+      clearJobState()
+      setIsGenerating(false)
+      setIsPolling(false)
+      isResuming.current = false
+      setGenerationNotice("Task generation cancelled. Generate again to start from 0%.")
+      setCancellingGeneration(false)
+    }
+  }
+
   const handleTaskGenerationFailure = (errorMessage: string) => {
+    if ((errorMessage || "").trim() === TASK_GENERATION_CANCELLED_MESSAGE) {
+      finishCancelledGeneration()
+      return
+    }
     const message = (errorMessage || 'Task generation failed.').trim()
     console.error('[Step7] Task generation failed:', message)
 
@@ -384,6 +436,7 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
     }
 
     isResuming.current = true
+    activeGenerationJobRef.current = jobId
     console.log('[Step7] Resuming task generation for job:', jobId, '(WebSocket with fallback)')
     setIsPolling(true)
     setPollingError(null)
@@ -422,6 +475,7 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
 
     const onComplete = async () => {
       if (signal?.aborted) return
+      if (activeGenerationJobRef.current !== jobId) return
       try {
         console.log('[Step7] Resumed job completed, fetching result...')
         const result = await getTaskGenerationResult(jobId)
@@ -692,6 +746,8 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
       await new Promise(resolve => setTimeout(resolve, 100))
 
       setIsGenerating(true)
+      setGenerationNotice(null)
+      activeGenerationJobRef.current = null
       clearJobState() // Clear any existing job state
       clearTimerState() // Clear timer state for new job
       stopTimerSaving() // Stop any existing timer saving
@@ -723,6 +779,7 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
 
       // Use the polling-enabled generation (this handles both immediate and background jobs)
       const data = await generateTasksWithPolling(payload, (status) => {
+        if (status?.job_id) activeGenerationJobRef.current = status.job_id
         console.log('[Step7] Job status update:', {
           job_id: status?.job_id,
           status: status?.status,
@@ -777,7 +834,10 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
                 status: job.status,
               }),
             onComplete: () => callbacks.onComplete?.(),
-            onError: (_job, error) => callbacks.onError?.(error),
+            onError: (job, error) =>
+              callbacks.onError?.(
+                job.status === "cancelled" ? TASK_GENERATION_CANCELLED_MESSAGE : error
+              ),
           }),
       })
 
@@ -2339,6 +2399,34 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
                             </div>
                           </div>
                         )}
+                        <div className="pt-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => { void handleCancelGeneration() }}
+                            disabled={isReadOnly || cancellingGeneration}
+                          >
+                            {cancellingGeneration ? "Cancelling..." : "Cancel generation"}
+                          </Button>
+                          <p className="mt-2 text-xs text-gray-500">
+                            This run is discarded. Generate again starts from 0%.
+                          </p>
+                        </div>
+                      </div>
+                    )}
+                    {!isGenerating && !isPolling && generationNotice && (
+                      <div className="space-y-3">
+                        <p className="text-sm text-gray-700">{generationNotice}</p>
+                        <Button
+                          type="button"
+                          onClick={() => {
+                            setGenerationNotice(null)
+                            void generateNow()
+                          }}
+                          disabled={isReadOnly}
+                        >
+                          Generate tasks
+                        </Button>
                       </div>
                     )}
                   </>
@@ -2693,7 +2781,20 @@ export function Step7TaskGeneration({ onNext, onBack, active = false, onDataChan
 
         <div className="rounded-lg border bg-white p-4">
           <div className="text-sm font-semibold mb-3">Matrix Actions</div>
+          {generationNotice && (
+            <p className="mb-3 text-sm text-gray-700">{generationNotice}</p>
+          )}
           <div className="flex flex-wrap gap-3 justify-start">
+            {(isGenerating || isPolling) && (
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => { void handleCancelGeneration() }}
+                disabled={isReadOnly || cancellingGeneration}
+              >
+                {cancellingGeneration ? "Cancelling..." : "Cancel generation"}
+              </Button>
+            )}
             <Button
               onClick={handleRegenerateTasks}
               variant="outline"
